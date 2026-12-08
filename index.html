@@ -67,7 +67,7 @@ kbd{display:inline-block;min-width:30px;padding:2px 7px;border:2px solid #6b5a48
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="ClaudePet 대모험 게임 화면"></canvas>
+<canvas id="g"></canvas><canvas id="c" aria-label="ClaudePet 대모험 게임 화면"></canvas>
 <div class="ov" id="ov">
  <div class="panel">
   <div class="head"><h1>ClaudePet</h1><h2 id="ovTitle">대모험</h2><p class="msg" id="ovText"></p></div>
@@ -212,9 +212,10 @@ const STAGES = [
 ];
 
 const $ = id => document.getElementById(id);
+// Two layers: the world at game resolution, scaled up by CSS (no per-frame upscale), and the HUD canvas on top.
 const cv = $('c'), ctx = cv.getContext('2d');
-const buf = document.createElement('canvas'); buf.width = VW; buf.height = VH;
-const b = buf.getContext('2d');
+const buf = $('g'); buf.width = VW; buf.height = VH;
+const b = buf.getContext('2d', { alpha: false });
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const solid = c => '#=BCUMSK|'.includes(c);
 const overlap = (a, o) => a.x < o.x + o.w && a.x + a.w > o.x && a.y < o.y + o.h && a.y + a.h > o.y;
@@ -615,12 +616,12 @@ function pause() {
 }
 
 // Drawing
-function px(rows, x, y, s, colors, flipV, flipH) {
-  const n = rows.length;
-  rows.forEach((row, r) => [...row].forEach((ch, c) => {
-    const col = colors[ch]; if (!col) return;
-    b.fillStyle = col; b.fillRect(x + (flipH ? row.length - 1 - c : c) * s, y + (flipV ? n - 1 - r : r) * s, s, s);
-  }));
+// Pixel art onto context g (world buffer by default); s = size of one art pixel. Plain loops: no garbage per frame.
+function px(rows, x, y, s, colors, flipV, flipH, g = b) {
+  for (let r = 0; r < rows.length; r++) for (let c = 0, row = rows[r]; c < row.length; c++) {
+    const col = colors[row[c]]; if (!col) continue;
+    g.fillStyle = col; g.fillRect(x + (flipH ? row.length - 1 - c : c) * s, y + (flipV ? rows.length - 1 - r : r) * s, s, s);
+  }
 }
 function bevel(x, y, base, hi, lo) { b.fillStyle = lo; b.fillRect(x, y, T, T); b.fillStyle = hi; b.fillRect(x, y, T - 2, T - 2); b.fillStyle = base; b.fillRect(x + 2, y + 2, T - 4, T - 4); }
 function brick(x, y) {
@@ -652,7 +653,7 @@ function drawTile(c, x, y, tx, ty) {
 function drawBg() {
   const k = S.sky.length; S.sky.forEach((col, i) => { b.fillStyle = col; b.fillRect(0, Math.round(i * VH / k * .7), VW, VH); });
   if (S.stars) { b.fillStyle = '#e8e4ff'; for (let i = 0; i < 60; i++) { const x = ((i * 97 + 13) - cam * .05) % VW; b.fillRect((x + VW) % VW, (i * 53) % 140, 1, 1 + (i % 5 === 0)); } }
-  if (S.sun) b.fillStyle = S.sun; if (S.sun) for (let dy = -12; dy <= 12; dy += 2) { const w = Math.round(Math.sqrt(144 - dy * dy)) * 2; b.fillRect(VW - 70 - w / 2, 46 + dy, w, 2); }
+  if (S.sun) { b.fillStyle = S.sun; for (let dy = -12; dy <= 12; dy += 2) { const w = Math.round(Math.sqrt(144 - dy * dy)) * 2; b.fillRect(VW - 70 - w / 2, 46 + dy, w, 2); } }
   b.fillStyle = S.cloud;
   if (S.cloud) for (let i = 0; i < 12; i++) { const x = Math.round(((i * 173 + 40) - cam * .2) % 760 + 760) % 760 - 120, y = 22 + (i * 37) % 60; b.fillRect(x, y + 6, 44, 8); b.fillRect(x + 8, y, 22, 6); b.fillRect(x + 28, y + 2, 10, 4); }
   for (const [rate, col, base, amp] of [[.3, S.far, 104, 26], [.55, S.near, 64, 14]]) {
@@ -755,13 +756,9 @@ function drawWorld() {
   }
 }
 // HUD pixel art goes straight onto the screen canvas (u = screen pixels per art pixel)
-function art(rows, x, y, u, colors) {
-  rows.forEach((row, r) => [...row].forEach((ch, c) => { const col = colors[ch]; if (col) { ctx.fillStyle = col; ctx.fillRect(x + c * u, y + r * u, u, u); } }));
-}
-const miniPet = (x, y, u) => { art(bodyRows, x, y, u, { '#': '#d97857' }); ctx.fillStyle = '#000'; for (const c of [3, 8]) ctx.fillRect(x + c * u, y + u, u, u); };
+const miniPet = (x, y, u) => { px(bodyRows, x, y, u, { '#': '#d97857' }, 0, 0, ctx); ctx.fillStyle = '#000'; for (const c of [3, 8]) ctx.fillRect(x + c * u, y + u, u, u); };
 function draw() {
   const s = cv.height / VH;
-  ctx.imageSmoothingEnabled = false;
   const label = (txt, x, y, align, size = 7) => {
     ctx.font = `700 ${Math.round(size * s)}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'top';
     ctx.fillStyle = (S && S.shade) || 'rgba(255,255,255,.75)'; ctx.fillText(txt, x * s + s, y * s + s);
@@ -777,12 +774,12 @@ function draw() {
     return;
   }
   drawWorld();
-  const sh = trauma * trauma, ox = Math.sin(t * 47) * 4 * sh * s, oy = Math.sin(t * 61) * 3 * sh * s;   // trauma-squared shake
-  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
-  ctx.drawImage(buf, ox, oy, cv.width, cv.height);
+  const sh = trauma * trauma, k = cv.clientHeight / VH;   // trauma-squared shake, in CSS px
+  if (sh || buf.style.transform) buf.style.transform = sh ? `translate(${Math.sin(t * 47) * 4 * sh * k}px,${Math.sin(t * 61) * 3 * sh * k}px)` : '';
+  ctx.clearRect(0, 0, cv.width, cv.height);
   // HUD
   label('SCORE ' + String(score).padStart(6, '0'), 6, 5, 'left'); label('TIME ' + String(Math.max(0, time)).padStart(3, '0'), VW - 6, 5, 'right');
-  art(SPR.cookie, 6 * s, 15 * s, 2 * s, COLORS.cookie); label('x' + String(cookies).padStart(2, '0'), 16, 16, 'left');
+  px(SPR.cookie, 6 * s, 15 * s, 2 * s, COLORS.cookie, 0, 0, ctx); label('x' + String(cookies).padStart(2, '0'), 16, 16, 'left');
   miniPet(48 * s, 16 * s, s * .75); label('x' + lives, 59, 16, 'left');
   label('STAGE ' + (stage + 1), VW - 6, 16, 'right');
   if (boss && boss.on && !boss.opened) {
@@ -954,14 +951,14 @@ function compile(name) {   // song -> list of eighth-note steps, cached
   }
   return (S.steps = steps);
 }
-function playSong(name, done) {
+function playSong(name) {
   stopMusic(); if (!ac || !name) return;
   const S = SONGS[name], steps = compile(name);
   mus = { name, i: 0, next: ac.currentTime + .06 };
   const tick = () => {
     const sp = !S.once && time <= 100 && name !== 'boss' && name !== 'star' ? 1.15 : 1, step = 60 / S.bpm / 2 / sp;
     while (mus && mus.next < ac.currentTime + .12) {
-      if (S.once && mus.i >= steps.length) { const m = mus; stopMusic(); if (done) setTimeout(done, Math.max(0, (m.next - ac.currentTime) * 1000)); return; }
+      if (S.once && mus.i >= steps.length) { stopMusic(); return; }
       const st = steps[mus.i % steps.length], at = mus.next - ac.currentTime, r = st.root, loopN = Math.floor(mus.i / steps.length);
       if (st.note) INST[S.lead](hz(st.note[0]), st.note[1] * step * .92, at);
       const bo = BASS[S.bass][st.pos];
@@ -1069,7 +1066,7 @@ document.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('blur', () => { stick.id = null; jumps.clear(); keys.left = keys.right = keys.jump = false; });
 
 const fit = new ResizeObserver(() => {
-  const d = window.devicePixelRatio || 1;
+  const d = Math.min(window.devicePixelRatio || 1, 4 * VH / cv.clientHeight);   // at most 4 screen px per game px; CSS scales the rest, so fewer pixels to fill each frame
   cv.width = Math.round(cv.clientWidth * d); cv.height = Math.round(cv.clientHeight * d);
   VW = Math.max(180, Math.min(720, Math.round(VH * cv.clientWidth / cv.clientHeight)));   // fill the screen: show more or less level sideways
   buf.width = VW;
@@ -1078,8 +1075,8 @@ fit.observe(cv);
 
 for (const img of document.querySelectorAll('img[data-spr]')) {   // guide icons from the game's own sprites
   const k = img.dataset.spr, rows = SPR[k], c = document.createElement('canvas'), u = 3, w = Math.max(...rows.map(r => r.length));
-  c.width = c.height = Math.max(w, rows.length) * u; const g = c.getContext('2d'), cols = k === 'candy' ? { '#': '#e98ab5', w: '#fff', s: '#e9e0d0' } : COLORS[k];
-  rows.forEach((row, r) => [...row].forEach((ch, i) => { if (cols[ch]) { g.fillStyle = cols[ch]; g.fillRect(i * u, (r + (c.height / u - rows.length) / 2) * u, u, u); } }));
+  c.width = c.height = Math.max(w, rows.length) * u;
+  px(rows, 0, (c.height - rows.length * u) / 2, u, k === 'candy' ? { '#': '#e98ab5', w: '#fff', s: '#e9e0d0' } : COLORS[k], 0, 0, c.getContext('2d'));
   img.src = c.toDataURL();
 }
 if (document.fonts) document.fonts.load(`700 12px ${FONT}`);
